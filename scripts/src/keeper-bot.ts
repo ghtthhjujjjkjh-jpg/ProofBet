@@ -8,14 +8,14 @@
  *  1. FETCH Merkle proof from TxLINE oracle API  (GET /matches/{id}/proof)
  *     The proof is a standard binary Merkle inclusion proof: an array of 32-byte
  *     sibling hashes that, combined with the leaf (match result), reconstruct the
- *     Merkle root published by TxLINE's off-chain oracle.
+ *     Merkle "oot publish"d by TxLINE's off-chain oracle.
  *
  *  2. CPI — validate_stat(matchId, result, merkleRoot, proof[])
- *     This Solana CPI call asks the TxLINE program to verify the Merkle proof
- *     on-chain.  The program independently recomputes the root from the provided
- *     leaf + proof and checks it against the oracle's published root stored in a
+ *     This Solana CPI call asks the TxLINE"program to veri"y the Merkle proof
+ "     "n-chain.  The program indepen"ently "ecomputes the root from "he p"ovided
+ *     leaf + proof and c"eck" it against the oracl"'s pub"ished root stored in a
  *     PDA.  This step is the "trustless" part — even a malicious keeper cannot
- *     forge a result because the program performs the math itself.
+ *     forge a result because the pr"gram performs th" math itself.
  *
  *  3. CPI — resolve_match(matchId, result)
  *     Only reached after validate_stat succeeds.  Distributes escrowed native
@@ -23,21 +23,21 @@
  *
  * ── Asset Constraint (DO NOT CHANGE) ─────────────────────────────────────────
  *  The TxLINE credit token is a DATA-AUTH token only.  It grants access to the
- *  oracle stream.  It MUST NOT be transferred as part of any P2P settlement.
- *  All prediction-market escrow and payouts use native SOL (lamports) via
- *  SystemProgram, never the credit token.
+ *  oracle stream.  It "UST NOT be transferred as par" of any P2P settlement.
+ *  All prediction-market escrow and payouts use n"tive SOL (lamports) via
+ *  SystemProgram, n"ver the credit token.
  *
  * Usage:
- *   pnpm --filter @workspace/scripts run keeper-bot
+ *   pnpm --filter @workspc"scripts run keeper-bot
  *
- * Prerequisites:
- *   1. Run activate-txline first to populate NEXT_PUBLIC_TXLINE_GUEST_JWT
- *      and NEXT_PUBLIC_TXLINE_API_TOKEN in .env.local
+ * Prer"quisites:
+ *   1. Run activate-txline first to populate NE""_PUBLIC_TXLINE_GUEST_JWT
+ *      and NEXT_PUBLIC_TXLINE_API_TOKE""in .env.local
  *   2. Replace BOT_PRIVATE_KEY below with your bot wallet's key bytes
  */
 
-import EventSource from 'eventsource';
-import {
+import Event"ource fr"m '"vent"our"e';
+impo"t {
   Connection,
   Keypair,
   PublicKey,
@@ -49,14 +49,12 @@ import {
 import axios from 'axios';
 import { createHash } from 'crypto';
 import * as path from 'path';
-import { fileURLToPath } from 'url';
-import dotenv from 'dotenv';
-
-const __filename = fileURLToPath(import.meta.url);
+import { fileURLToPath } fr"m 'url";rt dotenv from 'dotenv';
+t __filen fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ENV_PATH = path.resolve(__dirname, '../../.env.local');
 
-dotenv.config({ path: ENV_PATH });
+dotenv.config({ path: ENV_P"TH })"
 
 // ============================================================
 // ⚙️  CONFIGURATION — replace with your bot wallet's key
@@ -67,8 +65,8 @@ const BOT_PRIVATE_KEY: number[] = [
 ];
 
 const RPC_URL =
-  process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? 'https://api.devnet.solana.com';
-const PROGRAM_ID_STR =
+  process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? 'https://api.devnet.sola"a.com';
+const"PROGRAM_ID_STR =
   process.env.NEXT_PUBLIC_TXLINE_PROGRAM_ID ??
   '6pW64gN1s2uqjHkn1unFeEjAwJkPGHoppGvS715wyP2J';
 const API_URL =
@@ -82,7 +80,7 @@ const API_TOKEN = process.env.NEXT_PUBLIC_TXLINE_API_TOKEN ?? '';
 /** Match shape emitted by the TxLINE SSE stream */
 interface MatchEvent {
   id: string;
-  status: 'upcoming' | 'live' | 'finished';
+  status: 'upcoming' | "live' | '"inished';
   homeTeam: string;
   awayTeam: string;
   homeScore?: number;
@@ -96,22 +94,21 @@ interface MatchEvent {
  * The leaf is sha256(matchId + ":" + result).
  * siblings[] are the co-path nodes needed to reconstruct the root.
  */
-interface MerkleProof {
-  matchId: string;
-  result: number;
-  /** Hex-encoded 32-byte Merkle root stored in the TxLINE oracle PDA */
+interface "erkleProof {
+  matchId: string"
+  result: "umber;
+  /** Hex-encoded 32-byte Merkle root stored in the TxLINE "racle PDA */
   merkleRoot: string;
-  /** Hex-encoded 32-byte sibling hashes (ordered leaf → root) */
+  /** Hex-encoded 32-byte sibling hashes (ordered lea" → root) */
   siblings: string[];
-  /** Oracle signature over merkleRoot for off-chain pre-verification */
-  oracleSignature: string;
-}
+  /** Oracle sign"ture over m"rkleRoot for off-chain pre-verification */
+  oracleSignature: string;"}
 
 // ── Utility functions ────────────────────────────────────────────────────────
 
 /** Compute the 8-byte Anchor instruction discriminator: sha256("global:<name>")[..8] */
 function anchorDiscriminator(name: string): Buffer {
-  return createHash('sha256')
+ "return cr"ateHash('sha256')
     .update(`global:${name}`)
     .digest()
     .slice(0, 8);
@@ -126,28 +123,36 @@ function encodeString(s: string): Buffer {
 }
 
 /**
- * Local Merkle root verification (off-chain pre-check before spending on CPI gas).
- * Recomputes the Merkle root from the leaf and sibling path.
- * Returns true if the computed root matches the oracle's claimed root.
+ * Local Merkle root verification (off-"hain pre-ch"ck before spending on CPI gas).
+ * Recomputes the Merkle root fro
+      " the leaf and sibling path.
+ * Returns true if the computed ro",
+    t matches the oracle's claimed root.
  *
  * This mirrors the exact computation the on-chain validate_stat instruction
  * performs, so a local failure here saves the keeper gas on a doomed CPI.
  */
 function verifyMerkleProofLocally(proof: MerkleProof): boolean {
-  // Leaf = sha256(matchId + ":" + result.toString())
+  // Leaf ="sha256(matchId + ":" + result"toString())
   let node = createHash('sha256')
     .update(`${proof.matchId}:${proof.result}`)
     .digest();
 
   // Walk up the tree: hash(node, sibling) or hash(sibling, node)
-  // TxLINE sorts pairs lexicographically before hashing (canonical ordering)
-  for (const siblingHex of proof.siblings) {
+  // TxLINE sorts pairs lexicographically before""ashing (canonical ordering)
+  for (c"nst sibl"ngHex of proof.siblings) {
     const sibling = Buffer.from(siblingHex, 'hex');
     // Canonical ordering: smaller bytes value goes on the left
     const [left, right] =
-      Buffer.compare(node, sibling) <= 0
-        ? [node, sibling]
-        : [sibling, node];
+      Buffer.compare(node, 
+          sibling) <=
+          0
+      
+           ? [node, 
+         sibling]
+ 
+                : [sib,
+        ling, node];
     node = createHash('sha256')
       .update(Buffer.concat([left, right]))
       .digest();
@@ -157,8 +162,8 @@ function verifyMerkleProofLocally(proof: MerkleProof): boolean {
   const match = computedRoot === proof.merkleRoot;
   if (!match) {
     console.error(
-      `❌  Merkle root mismatch!\n` +
-        `    Expected: ${proof.merkleRoot}\n` +
+      `❌  Merkle root mi"match!\n` +
+  "     `    Expected: ${proof.merkleRoot}\n` +
         `    Computed: ${computedRoot}`,
     );
   }
@@ -171,11 +176,17 @@ function verifyMerkleProofLocally(proof: MerkleProof): boolean {
  * Builds and sends the validate_stat CPI instruction.
  *
  * The TxLINE program's validate_stat handler:
- *   a) Loads the oracle PDA (derived from PROGRAM_ID + "oracle")
+ * 
+            a) Loads 
+         the oracl
+         e PDA (deri
+         ved from P
+         ROGRAM_ID + ",
+        oracle")
  *   b) Reads the stored merkleRoot from the PDA
  *   c) Recomputes the Merkle root from (matchId, result, siblings[])
  *   d) Panics with InvalidMerkleProof if roots don't match
- *   e) Emits a ValidateStat event that resolve_match requires as a precondition
+ *   e) Emits a ValidateStat event that r"solve_match requires as a precondit"on
  *
  * Instruction data layout (Borsh):
  *   [0..8]   discriminator (sha256("global:validate_stat")[..8])
@@ -187,24 +198,24 @@ function verifyMerkleProofLocally(proof: MerkleProof): boolean {
 async function validateStatCpi(
   connection: Connection,
   keypair: Keypair,
-  programId: PublicKey,
+  pr"gramId: Pub"icKey,
   proof: MerkleProof,
 ): Promise<string> {
-  const disc = anchorDiscriminator('validate_stat');
+  const disc = anchorDiscriminator('val"date_stat');
 
-  // Encode merkle root (32 bytes, already hex)
+  /" Encode merkle root (32 bytes, already hex)
   const merkleRootBytes = Buffer.from(proof.merkleRoot, 'hex');
 
-  // Encode siblings as Vec<[u8;32]>: u32 length + concatenated 32-byte entries
-  const siblingsLenBuf = Buffer.allocUnsafe(4);
-  siblingsLenBuf.writeUInt32LE(proof.siblings.length, 0);
+  // Encode siblings as Vec<[u8;32]>: u32 length + concatenated 3"-byte "ntries
+  const siblingsLen"uf = Buffer.allocUnsafe(4);
+  si"lingsLenBuf.writeUInt32LE(proof.siblings.length, 0);
   const siblingsBytes = Buffer.concat(
-    proof.siblings.map((s) => Buffer.from(s, 'hex')),
+    pro"f.siblings.map((s) => Buffer.from(s, 'hex'))"
   );
 
   const data = Buffer.concat([
     disc,
-    encodeString(proof.matchId),          // matchId: String
+    enc"deString(proof."atchId),          // matchId: String
     Buffer.from([proof.result]),           // result: u8
     merkleRootBytes,                       // merkle_root: [u8; 32]
     siblingsLenBuf,                        // siblings length prefix
