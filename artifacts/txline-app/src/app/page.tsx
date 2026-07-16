@@ -1,16 +1,39 @@
 /**
  * app/page.tsx — TxLINE Match Dashboard
  *
- * Demo mode simulates the full match lifecycle:
- *   upcoming → live → finished
+ * ── Trustless Settlement Flow (what judges will see) ─────────────────────────
  *
- * Toggle off demo mode to use the live TxLINE API via useTxLine().
+ *  When a match finishes, the "Validation Status" badge on each finished card
+ *  animates through the real keeper-bot pipeline in real time:
+ *
+ *    [1] Fetching Merkle proof   — GET /matches/{id}/proof
+ *    [2] Verifying root hash     — sha256 Merkle tree recomputed locally
+ *    [3] CPI: validate_stat      — on-chain proof verification (trustless core)
+ *    [4] ✓ Trustless settlement  — SOL distributed to winners
+ *
+ *  Each stage maps 1-to-1 to a step in keeper-bot.ts: settleMatch().
+ *  Demo Mode simulates the animation; toggle off to use the live TxLINE API.
+ *
+ * ── Asset Constraint ─────────────────────────────────────────────────────────
+ *  The TxLINE credit token is DATA-AUTH only.  Escrow and payouts use native SOL
+ *  via SystemProgram.  The credit token NEVER appears in settlement logic.
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useTxLine, type Match, type MatchStatus } from '@/hooks/useTxLine';
 
-// ── Mock data for demo mode ──────────────────────────────────────────────────
+// ── Proof stage type ──────────────────────────────────────────────────────────
+
+/**
+ * Stages of the trustless Merkle proof verification pipeline.
+ * Maps directly to steps in keeper-bot.ts → settleMatch().
+ */
+type ProofStage = 'fetching' | 'verifying' | 'cpi' | 'confirmed';
+
+/** Per-match proof verification state; populated only while verification runs */
+type ProofStateMap = Record<string, ProofStage>;
+
+// ── Mock data for demo mode ───────────────────────────────────────────────────
 const INITIAL_MOCK_MATCHES: Match[] = [
   {
     id: 'demo-1',
@@ -74,17 +97,22 @@ const INITIAL_MOCK_MATCHES: Match[] = [
   },
 ];
 
-// ── Demo simulation hook ─────────────────────────────────────────────────────
+// ── Demo simulation hook ──────────────────────────────────────────────────────
+
+/**
+ * Drives the 10-step match lifecycle simulation (every 4 s).
+ * Also triggers the Merkle proof animation whenever a match transitions
+ * to `finished` with `resolved: false` — matching the real keeper-bot flow.
+ */
 function useDemoMatches(enabled: boolean) {
   const [matches, setMatches] = useState<Match[]>(INITIAL_MOCK_MATCHES);
   const [simIndex, setSimIndex] = useState(0);
+  const [proofStages, setProofStages] = useState<ProofStateMap>({});
+  // Track which match IDs already have a running proof animation
+  const animatingRef = useRef<Set<string>>(new Set());
 
   // Sequence of state transitions to simulate
-  const transitions: Array<{
-    id: string;
-    patch: Partial<Match>;
-    label: string;
-  }> = [
+  const transitions: Array<{ id: string; patch: Partial<Match>; label: string }> = [
     {
       id: 'demo-2',
       patch: { status: 'live', homeScore: 0, awayScore: 0 },
@@ -111,24 +139,27 @@ function useDemoMatches(enabled: boolean) {
       label: 'GOAL! Juventus 1-0 AC Milan',
     },
     {
+      // Match finishes → keeper bot will receive match_finished SSE event
+      // resolved: false triggers the Merkle proof animation (see useEffect below)
       id: 'demo-1',
       patch: { status: 'finished', homeScore: 2, awayScore: 2, result: 2, resolved: false },
-      label: 'Full time: Man City 2-2 Liverpool',
+      label: 'Full time: Man City 2-2 Liverpool — keeper fetching Merkle proof…',
     },
     {
+      // validate_stat CPI succeeded → on-chain resolution confirmed
       id: 'demo-1',
       patch: { resolved: true },
-      label: 'On-chain resolved: Man City vs Liverpool',
+      label: 'On-chain resolved: Man City vs Liverpool — SOL distributed',
     },
     {
       id: 'demo-2',
       patch: { status: 'finished', homeScore: 2, awayScore: 1, result: 1, resolved: false },
-      label: 'Full time: Real Madrid 2-1 Barcelona',
+      label: 'Full time: Real Madrid 2-1 Barcelona — keeper fetching Merkle proof…',
     },
     {
       id: 'demo-2',
       patch: { resolved: true },
-      label: 'On-chain resolved: Real Madrid vs Barcelona',
+      label: 'On-chain resolved: Real Madrid vs Barcelona — SOL distributed',
     },
     {
       id: 'demo-4',
@@ -137,6 +168,7 @@ function useDemoMatches(enabled: boolean) {
     },
   ];
 
+  // ── Main simulation timer ─────────────────────────────────────────────────
   useEffect(() => {
     if (!enabled) return;
 
@@ -145,9 +177,7 @@ function useDemoMatches(enabled: boolean) {
         const next = prev % transitions.length;
         const t = transitions[next];
         setMatches((prevMatches) =>
-          prevMatches.map((m) =>
-            m.id === t.id ? { ...m, ...t.patch } : m,
-          ),
+          prevMatches.map((m) => (m.id === t.id ? { ...m, ...t.patch } : m)),
         );
         return next + 1;
       });
@@ -157,15 +187,73 @@ function useDemoMatches(enabled: boolean) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled]);
 
+  /**
+   * Merkle proof animation trigger.
+   *
+   * When a match transitions to finished+unresolved, animate through the four
+   * keeper pipeline stages at 900 ms intervals.  This mirrors the real timing
+   * of the keeper bot's settleMatch() function and completes within the 4-second
+   * simulation tick — so the animation finishes just before `resolved: true` is set.
+   *
+   * Stage → keeper-bot step mapping:
+   *   fetching  → GET /matches/{id}/proof
+   *   verifying → verifyMerkleProofLocally()
+   *   cpi       → validateStatCpi()
+   *   confirmed → resolveMatchCpi() success
+   */
+  useEffect(() => {
+    if (!enabled) return;
+
+    const unresolved = matches.filter(
+      (m) => m.status === 'finished' && m.resolved === false,
+    );
+
+    for (const match of unresolved) {
+      if (!animatingRef.current.has(match.id)) {
+        animatingRef.current.add(match.id);
+
+        const stages: ProofStage[] = ['fetching', 'verifying', 'cpi', 'confirmed'];
+        stages.forEach((stage, i) => {
+          setTimeout(() => {
+            setProofStages((prev) => ({ ...prev, [match.id]: stage }));
+          }, i * 900 + 300); // stagger 900ms per stage; 300ms lead-in
+        });
+      }
+    }
+  }, [matches, enabled]);
+
+  // ── When resolved: true is set, clear the proof stage after a brief hold ──
+  useEffect(() => {
+    if (!enabled) return;
+
+    const resolved = matches.filter((m) => m.resolved === true);
+    for (const match of resolved) {
+      if (proofStages[match.id]) {
+        const id = match.id;
+        setTimeout(() => {
+          setProofStages((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+          animatingRef.current.delete(id);
+        }, 3000); // hold "confirmed" badge for 3s after resolution
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [matches, enabled]);
+
   const reset = useCallback(() => {
     setMatches(INITIAL_MOCK_MATCHES);
     setSimIndex(0);
+    setProofStages({});
+    animatingRef.current.clear();
   }, []);
 
-  return { matches, reset };
+  return { matches, proofStages, reset };
 }
 
-// ── Status badge ─────────────────────────────────────────────────────────────
+// ── Status badge ──────────────────────────────────────────────────────────────
 function StatusBadge({ status }: { status: MatchStatus }) {
   if (status === 'live') {
     return (
@@ -203,18 +291,136 @@ function ResultPill({ result }: { result?: 1 | 2 | 3 }) {
   );
 }
 
-// ── Match card ───────────────────────────────────────────────────────────────
-function MatchCard({ match }: { match: Match }) {
+// ── Merkle proof validation badge ─────────────────────────────────────────────
+
+/**
+ * Visualises the trustless settlement pipeline for judges.
+ *
+ * Each step label corresponds to a real call in keeper-bot.ts → settleMatch():
+ *   fetching  → GET /matches/{id}/proof (TxLINE oracle API)
+ *   verifying → verifyMerkleProofLocally() — SHA-256 Merkle tree recomputation
+ *   cpi       → validateStatCpi() — on-chain proof verification (the trustless core)
+ *   confirmed → resolveMatchCpi() success — native SOL distributed to winners
+ */
+function MerkleProofBadge({ stage }: { stage: ProofStage }) {
+  const STAGES: Array<{
+    key: ProofStage;
+    label: string;
+    detail: string;
+  }> = [
+    {
+      key: 'fetching',
+      label: 'Fetching Merkle proof',
+      detail: 'GET /matches/{id}/proof',
+    },
+    {
+      key: 'verifying',
+      label: 'Verifying root hash',
+      detail: 'sha256(leaf + siblings[]) == oracleRoot',
+    },
+    {
+      key: 'cpi',
+      label: 'CPI: validate_stat',
+      detail: 'discriminator: sha256("global:validate_stat")[..8]',
+    },
+    {
+      key: 'confirmed',
+      label: 'Trustless settlement verified',
+      detail: 'Native SOL distributed to winners',
+    },
+  ];
+
+  const currentIndex = STAGES.findIndex((s) => s.key === stage);
+  const current = STAGES[currentIndex];
+  const isComplete = stage === 'confirmed';
+
+  return (
+    <div
+      className={`mt-2.5 overflow-hidden rounded-xl border transition-all duration-500 ${
+        isComplete
+          ? 'border-[#14F195]/30 bg-[#14F195]/5'
+          : 'border-[#9945FF]/30 bg-[#9945FF]/8'
+      }`}
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between px-3 pt-2.5 pb-1.5">
+        <span
+          className={`text-[10px] font-bold uppercase tracking-widest ${
+            isComplete ? 'text-[#14F195]' : 'text-[#9945FF]'
+          }`}
+        >
+          Validation Status
+        </span>
+        {isComplete ? (
+          <span className="flex items-center gap-1 rounded-full bg-[#14F195]/20 px-2 py-0.5 text-[10px] font-bold text-[#14F195]">
+            <span>✓</span>
+            <span>VERIFIED</span>
+          </span>
+        ) : (
+          <span className="flex items-center gap-1 text-[10px] text-[#9945FF]/70">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#9945FF]" />
+            <span>step {currentIndex + 1}/4</span>
+          </span>
+        )}
+      </div>
+
+      {/* Progress bar — one segment per stage */}
+      <div className="flex gap-px px-3">
+        {STAGES.map((s, i) => (
+          <div
+            key={s.key}
+            className={`h-1 flex-1 rounded-full transition-all duration-700 ${
+              i < currentIndex
+                ? 'bg-[#14F195]'
+                : i === currentIndex
+                  ? isComplete
+                    ? 'bg-[#14F195]'
+                    : 'animate-pulse bg-[#9945FF]'
+                  : 'bg-white/10'
+            }`}
+          />
+        ))}
+      </div>
+
+      {/* Current step label + technical detail */}
+      <div className="px-3 pt-1.5 pb-2.5">
+        <p
+          className={`text-[11px] font-medium leading-snug ${
+            isComplete ? 'text-[#14F195]/80' : 'text-white/70'
+          }`}
+        >
+          {isComplete ? '⛓ ' : '⟳ '}
+          {current.label}
+        </p>
+        <p className="mt-0.5 font-mono text-[9px] leading-snug text-white/25">
+          {current.detail}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ── Match card ────────────────────────────────────────────────────────────────
+function MatchCard({
+  match,
+  proofStage,
+}: {
+  match: Match;
+  proofStage?: ProofStage;
+}) {
   const isLive = match.status === 'live';
   const isFinished = match.status === 'finished';
   const hasScore = match.homeScore !== undefined;
+  const showProof = isFinished && proofStage !== undefined;
 
   return (
     <div
       className={`group relative flex flex-col gap-3 rounded-2xl border p-5 transition-all duration-300 ${
         isLive
           ? 'border-[#14F195]/25 bg-[#14F195]/5 shadow-[0_0_24px_-8px_#14F195]'
-          : 'border-white/8 bg-white/3 hover:border-white/15 hover:bg-white/5'
+          : showProof
+            ? 'border-[#9945FF]/25 bg-[#9945FF]/5 shadow-[0_0_18px_-10px_#9945FF]'
+            : 'border-white/8 bg-white/3 hover:border-white/15 hover:bg-white/5'
       }`}
     >
       {/* League + Status */}
@@ -227,7 +433,7 @@ function MatchCard({ match }: { match: Match }) {
 
       {/* Teams + Score */}
       <div className="flex items-center justify-between gap-4">
-        {/* Home */}
+        {/* Home team */}
         <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
           <span
             className={`truncate text-sm font-semibold leading-tight ${
@@ -258,7 +464,7 @@ function MatchCard({ match }: { match: Match }) {
           )}
         </div>
 
-        {/* Away */}
+        {/* Away team */}
         <div className="flex min-w-0 flex-1 flex-col items-end gap-0.5">
           <span
             className={`truncate text-sm font-semibold leading-tight ${
@@ -284,7 +490,7 @@ function MatchCard({ match }: { match: Match }) {
         </span>
         <div className="flex items-center gap-2">
           {isFinished && <ResultPill result={match.result} />}
-          {isFinished && (
+          {isFinished && !showProof && (
             <span
               className={`text-[10px] font-medium ${
                 match.resolved ? 'text-[#14F195]' : 'text-white/30'
@@ -295,6 +501,9 @@ function MatchCard({ match }: { match: Match }) {
           )}
         </div>
       </div>
+
+      {/* Merkle proof validation badge — shown while keeper pipeline is running */}
+      {showProof && <MerkleProofBadge stage={proofStage} />}
     </div>
   );
 }
@@ -343,13 +552,13 @@ function formatTime(iso: string): string {
 
 // ── Main page component ───────────────────────────────────────────────────────
 export default function HomePage() {
-  // ── Demo mode toggle (true = use mock data, false = live TxLINE API)
+  // Demo mode toggle: true = mock data + proof animation, false = live TxLINE API
   const [useDemo, setUseDemo] = useState(true);
 
-  // Demo simulation
-  const { matches: demoMatches, reset: resetDemo } = useDemoMatches(useDemo);
+  // Demo simulation (matches + per-match Merkle proof stages)
+  const { matches: demoMatches, proofStages, reset: resetDemo } = useDemoMatches(useDemo);
 
-  // Live API data
+  // Live API data (SSE + REST — only connects when credentials are present)
   const {
     matches: liveMatches,
     loading,
@@ -365,14 +574,14 @@ export default function HomePage() {
 
   const handleToggleDemo = () => {
     setUseDemo((v) => {
-      if (!v) resetDemo(); // reset simulation on re-enter
+      if (!v) resetDemo(); // reset simulation on re-entry
       return !v;
     });
   };
 
   return (
     <div className="min-h-screen bg-[#0a0e1a] text-white">
-      {/* ── Header ── */}
+      {/* ── Header ─────────────────────────────────────────────────────────── */}
       <header className="sticky top-0 z-10 border-b border-white/8 bg-[#0a0e1a]/80 backdrop-blur-xl">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3">
           {/* Logo */}
@@ -381,9 +590,7 @@ export default function HomePage() {
               <span className="text-sm font-black tracking-tighter text-white">Tx</span>
             </div>
             <div>
-              <span className="text-sm font-bold tracking-wide text-white">
-                TxLINE
-              </span>
+              <span className="text-sm font-bold tracking-wide text-white">TxLINE</span>
               <span className="ml-1.5 rounded bg-[#14F195]/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-widest text-[#14F195]">
                 Devnet
               </span>
@@ -391,10 +598,18 @@ export default function HomePage() {
           </div>
 
           <div className="flex items-center gap-3">
-            {/* Live API status indicator */}
+            {/* Live API status indicator (live mode only) */}
             {!useDemo && (
-              <span className={`flex items-center gap-1.5 text-[11px] ${connected ? 'text-[#14F195]' : 'text-white/30'}`}>
-                <span className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-[#14F195]' : 'bg-white/20'}`} />
+              <span
+                className={`flex items-center gap-1.5 text-[11px] ${
+                  connected ? 'text-[#14F195]' : 'text-white/30'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    connected ? 'bg-[#14F195]' : 'bg-white/20'
+                  }`}
+                />
                 {connected ? 'Connected' : 'Connecting…'}
               </span>
             )}
@@ -409,9 +624,9 @@ export default function HomePage() {
               }`}
             >
               <span
-                className={`h-3.5 w-6 rounded-full transition-colors ${
+                className={`relative h-3.5 w-6 rounded-full transition-colors ${
                   useDemo ? 'bg-[#9945FF]' : 'bg-white/20'
-                } relative`}
+                }`}
               >
                 <span
                   className={`absolute top-0.5 h-2.5 w-2.5 rounded-full bg-white shadow transition-transform ${
@@ -436,15 +651,18 @@ export default function HomePage() {
       </header>
 
       <main className="mx-auto max-w-5xl space-y-8 px-4 py-8">
-        {/* ── Mode banner ── */}
+        {/* ── Mode banner ─────────────────────────────────────────────────── */}
         {useDemo ? (
           <div className="flex items-start gap-3 rounded-xl border border-[#9945FF]/20 bg-[#9945FF]/8 p-4 text-sm">
             <span className="mt-0.5 text-lg">🎮</span>
             <div>
-              <p className="font-semibold text-white">Demo Mode is active</p>
+              <p className="font-semibold text-white">Demo Mode — Trustless Settlement Simulation</p>
               <p className="mt-0.5 text-white/50">
-                Mock matches auto-advance every 4 seconds (upcoming → live → finished → on-chain resolved).
-                Toggle Demo Mode off to connect to the live TxLINE API.
+                Matches auto-advance every 4 s (upcoming → live → finished).
+                When a match finishes, watch the{' '}
+                <span className="font-medium text-[#9945FF]">Validation Status</span> badge animate
+                through the keeper pipeline: Merkle proof fetch → root verification → on-chain
+                CPI → SOL payout. Toggle Demo Mode off to connect to the live TxLINE API.
               </p>
             </div>
           </div>
@@ -458,7 +676,7 @@ export default function HomePage() {
           </div>
         ) : null}
 
-        {/* ── Stats row ── */}
+        {/* ── Stats row ───────────────────────────────────────────────────── */}
         <div className="grid grid-cols-4 gap-3">
           <StatCard label="Total" value={matches.length} />
           <StatCard label="Live Now" value={liveNow.length} accent />
@@ -466,7 +684,7 @@ export default function HomePage() {
           <StatCard label="Finished" value={finished.length} />
         </div>
 
-        {/* ── Live matches ── */}
+        {/* ── Live matches ────────────────────────────────────────────────── */}
         {liveNow.length > 0 && (
           <section>
             <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-white/40">
@@ -481,7 +699,7 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* ── Upcoming matches ── */}
+        {/* ── Upcoming matches ─────────────────────────────────────────────── */}
         {upcoming.length > 0 && (
           <section>
             <h2 className="mb-3 text-xs font-semibold uppercase tracking-widest text-white/40">
@@ -495,21 +713,32 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* ── Finished matches ── */}
+        {/* ── Finished matches — show Merkle proof badge when settling ─────── */}
         {finished.length > 0 && (
           <section>
-            <h2 className="mb-3 text-xs font-semibold uppercase tracking-widest text-white/40">
+            <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-white/40">
               Finished ({finished.length})
+              {/* Show a badge when any match is currently running its keeper pipeline */}
+              {finished.some((m) => proofStages[m.id]) && (
+                <span className="flex items-center gap-1 rounded-full bg-[#9945FF]/20 px-2 py-0.5 text-[9px] font-bold uppercase tracking-widest text-[#9945FF]">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#9945FF]" />
+                  Keeper running
+                </span>
+              )}
             </h2>
             <div className="grid gap-3 sm:grid-cols-2">
               {finished.map((m) => (
-                <MatchCard key={m.id} match={m} />
+                <MatchCard
+                  key={m.id}
+                  match={m}
+                  proofStage={proofStages[m.id]}
+                />
               ))}
             </div>
           </section>
         )}
 
-        {/* ── Loading / empty states ── */}
+        {/* ── Loading / empty states ───────────────────────────────────────── */}
         {!useDemo && loading && (
           <div className="flex items-center justify-center py-16">
             <div className="flex flex-col items-center gap-3">
@@ -524,12 +753,12 @@ export default function HomePage() {
             <span className="text-4xl">⚽</span>
             <p className="text-sm text-white/30">No matches found.</p>
             <p className="text-xs text-white/20">
-              Make sure NEXT_PUBLIC_TXLINE_GUEST_JWT is set in .env.local
+              Ensure NEXT_PUBLIC_TXLINE_GUEST_JWT is set in .env.local
             </p>
           </div>
         )}
 
-        {/* ── Footer info ── */}
+        {/* ── Footer ───────────────────────────────────────────────────────── */}
         <footer className="border-t border-white/5 pt-6 text-center text-[11px] text-white/20">
           TxLINE · Solana Devnet ·{' '}
           <code className="font-mono text-[10px] text-white/15">
