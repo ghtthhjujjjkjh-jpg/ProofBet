@@ -96,7 +96,10 @@ export function useTxLine(): UseTxLineReturn {
   }, []);
 
   // ── SSE subscription for live updates ─────────────────────────────────────
+  // Only connect when at least a JWT is available; skip in unauthenticated / demo contexts.
   useEffect(() => {
+    if (!GUEST_JWT && !API_TOKEN) return; // no credentials — skip SSE
+
     const sseParams = new URLSearchParams();
     if (GUEST_JWT) sseParams.set('jwt', GUEST_JWT);
     if (API_TOKEN) sseParams.set('token', API_TOKEN);
@@ -162,8 +165,12 @@ export function useTxLine(): UseTxLineReturn {
     };
   }, []);
 
-  // ── Initial fetch ──────────────────────────────────────────────────────────
+  // ── Initial fetch — only when credentials are present ─────────────────────
   useEffect(() => {
+    if (!GUEST_JWT && !API_TOKEN) {
+      setLoading(false); // no credentials, nothing to fetch
+      return;
+    }
     void refresh();
   }, [refresh]);
 
