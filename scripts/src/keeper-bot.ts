@@ -1,43 +1,26 @@
 /**
  * keeper-bot.ts — TxLINE Keeper / Auto-Resolver
  *
- * ── Trustless Settlement Flow ────────────────────────────────────────────────
+ * Trustless Settlement Flow (3 CPIs per match):
  *
- *  Every match resolution goes through a three-step on-chain pipeline:
+ *  1. GET /matches/{id}/proof  — fetch cryptographic Merkle proof from TxLINE oracle
+ *  2. CPI: validate_stat       — on-chain Merkle verification (trustless core)
+ *  3. CPI: resolve_match       — distribute native SOL from escrow to winners
  *
- *  1. FETCH Merkle proof from TxLINE oracle API  (GET /matches/{id}/proof)
- *     The proof is a standard binary Merkle inclusion proof: an array of 32-byte
- *     sibling hashes that, combined with the leaf (match result), reconstruct the
- *     Merkle "oot publish"d by TxLINE's off-chain oracle.
- *
- *  2. CPI — validate_stat(matchId, result, merkleRoot, proof[])
- *     This Solana CPI call asks the TxLINE"program to veri"y the Merkle proof
- "     "n-chain.  The program indepen"ently "ecomputes the root from "he p"ovided
- *     leaf + proof and c"eck" it against the oracl"'s pub"ished root stored in a
- *     PDA.  This step is the "trustless" part — even a malicious keeper cannot
- *     forge a result because the pr"gram performs th" math itself.
- *
- *  3. CPI — resolve_match(matchId, result)
- *     Only reached after validate_stat succeeds.  Distributes escrowed native
- *     SOL to winning prediction-market participants via SystemProgram transfer.
- *
- * ── Asset Constraint (DO NOT CHANGE) ─────────────────────────────────────────
- *  The TxLINE credit token is a DATA-AUTH token only.  It grants access to the
- *  oracle stream.  It "UST NOT be transferred as par" of any P2P settlement.
- *  All prediction-market escrow and payouts use n"tive SOL (lamports) via
- *  SystemProgram, n"ver the credit token.
+ * Asset Constraint:
+ *  The TxLINE credit token is DATA-AUTH only. It MUST NOT be used in P2P transfers.
+ *  All escrow and payouts use native SOL via SystemProgram — never the credit token.
  *
  * Usage:
- *   pnpm --filter @workspc"scripts run keeper-bot
+ *   pnpm --filter @workspace/scripts run keeper-bot
  *
- * Prer"quisites:
- *   1. Run activate-txline first to populate NE""_PUBLIC_TXLINE_GUEST_JWT
- *      and NEXT_PUBLIC_TXLINE_API_TOKE""in .env.local
- *   2. Replace BOT_PRIVATE_KEY below with your bot wallet's key bytes
+ * Prerequisites:
+ *   1. Run activate-txline first to populate JWT and API_TOKEN in .env.local
+ *   2. Replace BOT_PRIVATE_KEY below with your 64-byte key array
  */
 
-import Event"ource fr"m '"vent"our"e';
-impo"t {
+import EventSource from 'eventsource';
+import {
   Connection,
   Keypair,
   PublicKey,
@@ -49,24 +32,24 @@ impo"t {
 import axios from 'axios';
 import { createHash } from 'crypto';
 import * as path from 'path';
-import { fileURLToPath } fr"m 'url";rt dotenv from 'dotenv';
-t __filen fileURLToPath(import.meta.url);
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+
+const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ENV_PATH = path.resolve(__dirname, '../../.env.local');
 
-dotenv.config({ path: ENV_P"TH })"
+dotenv.config({ path: ENV_PATH });
 
-// ============================================================
-// ⚙️  CONFIGURATION — replace with your bot wallet's key
-// ============================================================
+// ── Configuration ─────────────────────────────────────────────────────────────
 const BOT_PRIVATE_KEY: number[] = [
-  // Place your 64-byte private key array here.
+  // Replace with your 64-byte private key array
   // Example: [91, 42, 17, ...]
 ];
 
 const RPC_URL =
-  process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? 'https://api.devnet.sola"a.com';
-const"PROGRAM_ID_STR =
+  process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? 'https://api.devnet.solana.com';
+const PROGRAM_ID_STR =
   process.env.NEXT_PUBLIC_TXLINE_PROGRAM_ID ??
   '6pW64gN1s2uqjHkn1unFeEjAwJkPGHoppGvS715wyP2J';
 const API_URL =
@@ -75,12 +58,11 @@ const API_URL =
 const JWT = process.env.NEXT_PUBLIC_TXLINE_GUEST_JWT ?? '';
 const API_TOKEN = process.env.NEXT_PUBLIC_TXLINE_API_TOKEN ?? '';
 
-// ── Types ────────────────────────────────────────────────────────────────────
+// ── Types ─────────────────────────────────────────────────────────────────────
 
-/** Match shape emitted by the TxLINE SSE stream */
 interface MatchEvent {
   id: string;
-  status: 'upcoming' | "live' | '"inished';
+  status: 'upcoming' | 'live' | 'finished';
   homeTeam: string;
   awayTeam: string;
   homeScore?: number;
@@ -91,30 +73,32 @@ interface MatchEvent {
 
 /**
  * Merkle proof returned by GET /matches/{id}/proof.
- * The leaf is sha256(matchId + ":" + result).
- * siblings[] are the co-path nodes needed to reconstruct the root.
+ * Leaf = sha256(matchId + ":" + result).
+ * siblings[] are the co-path nodes from leaf to root.
  */
-interface "erkleProof {
-  matchId: string"
-  result: "umber;
-  /** Hex-encoded 32-byte Merkle root stored in the TxLINE "racle PDA */
-  merkleRoot: string;
-  /** Hex-encoded 32-byte sibling hashes (ordered lea" → root) */
-  siblings: string[];
-  /** Oracle sign"ture over m"rkleRoot for off-chain pre-verification */
-  oracleSignature: string;"}
+interface MerkleProof {
+  matchId: string;
+  result: number;
+  merkleRoot: string;   // hex-encoded 32-byte root stored in the oracle PDA
+  siblings: string[];   // hex-encoded 32-byte sibling hashes (leaf → root order)
+  oracleSignature: string;
+}
 
-// ── Utility functions ────────────────────────────────────────────────────────
+// ── Utilities ─────────────────────────────────────────────────────────────────
 
-/** Compute the 8-byte Anchor instruction discriminator: sha256("global:<name>")[..8] */
+/**
+ * Compute 8-byte Anchor instruction discriminator.
+ * Anchor spec: sha256("global:<instructionName>")[0..8]
+ * Avoids needing @coral-xyz/anchor as a dependency.
+ */
 function anchorDiscriminator(name: string): Buffer {
- "return cr"ateHash('sha256')
+  return createHash('sha256')
     .update(`global:${name}`)
     .digest()
     .slice(0, 8);
 }
 
-/** Encode a UTF-8 string as Anchor borsh bytes: u32 LE length prefix + UTF-8 content */
+/** Encode a string as Anchor/Borsh bytes: u32 LE length prefix + UTF-8 content */
 function encodeString(s: string): Buffer {
   const encoded = Buffer.from(s, 'utf-8');
   const len = Buffer.allocUnsafe(4);
@@ -123,36 +107,23 @@ function encodeString(s: string): Buffer {
 }
 
 /**
- * Local Merkle root verification (off-"hain pre-ch"ck before spending on CPI gas).
- * Recomputes the Merkle root fro
-      " the leaf and sibling path.
- * Returns true if the computed ro",
-    t matches the oracle's claimed root.
- *
- * This mirrors the exact computation the on-chain validate_stat instruction
- * performs, so a local failure here saves the keeper gas on a doomed CPI.
+ * Locally verify the Merkle proof before spending compute on a CPI.
+ * Mirrors the exact computation the on-chain validate_stat instruction performs.
+ * Returns true if computed root === oracle root.
  */
 function verifyMerkleProofLocally(proof: MerkleProof): boolean {
-  // Leaf ="sha256(matchId + ":" + result"toString())
+  // Leaf = sha256(matchId + ":" + result)
   let node = createHash('sha256')
     .update(`${proof.matchId}:${proof.result}`)
     .digest();
 
-  // Walk up the tree: hash(node, sibling) or hash(sibling, node)
-  // TxLINE sorts pairs lexicographically before""ashing (canonical ordering)
-  for (c"nst sibl"ngHex of proof.siblings) {
+  // Walk up the tree; smaller bytes-value goes on the left (canonical ordering)
+  for (const siblingHex of proof.siblings) {
     const sibling = Buffer.from(siblingHex, 'hex');
-    // Canonical ordering: smaller bytes value goes on the left
     const [left, right] =
-      Buffer.compare(node, 
-          sibling) <=
-          0
-      
-           ? [node, 
-         sibling]
- 
-                : [sib,
-        ling, node];
+      Buffer.compare(node, sibling) <= 0
+        ? [node, sibling]
+        : [sibling, node];
     node = createHash('sha256')
       .update(Buffer.concat([left, right]))
       .digest();
@@ -162,67 +133,57 @@ function verifyMerkleProofLocally(proof: MerkleProof): boolean {
   const match = computedRoot === proof.merkleRoot;
   if (!match) {
     console.error(
-      `❌  Merkle root mi"match!\n` +
-  "     `    Expected: ${proof.merkleRoot}\n` +
-        `    Computed: ${computedRoot}`,
+      `   ❌  Merkle root mismatch\n` +
+      `       Expected: ${proof.merkleRoot}\n` +
+      `       Computed: ${computedRoot}`,
     );
   }
   return match;
 }
 
-// ── CPI builders ─────────────────────────────────────────────────────────────
+// ── CPI builders ──────────────────────────────────────────────────────────────
 
 /**
- * Builds and sends the validate_stat CPI instruction.
+ * CPI: validate_stat
  *
- * The TxLINE program's validate_stat handler:
- * 
-            a) Loads 
-         the oracl
-         e PDA (deri
-         ved from P
-         ROGRAM_ID + ",
-        oracle")
- *   b) Reads the stored merkleRoot from the PDA
- *   c) Recomputes the Merkle root from (matchId, result, siblings[])
- *   d) Panics with InvalidMerkleProof if roots don't match
- *   e) Emits a ValidateStat event that r"solve_match requires as a precondit"on
+ * Submits the Merkle proof on-chain. The TxLINE program:
+ *   1. Loads the oracle PDA (seeds: ["oracle"])
+ *   2. Recomputes the Merkle root from (matchId, result, siblings[])
+ *   3. Panics with InvalidMerkleProof if roots don't match
+ *   4. Emits a ValidateState account keyed to the current slot
  *
  * Instruction data layout (Borsh):
- *   [0..8]   discriminator (sha256("global:validate_stat")[..8])
- *   [8..]    matchId: String (u32 len + bytes)
- *   [+1]     result: u8
- *   [+32]    merkleRoot: [u8; 32]
- *   [+4+N*32] siblings: Vec<[u8; 32]>
+ *   [0..8]       discriminator
+ *   [8..]        matchId: String (u32 len prefix + bytes)
+ *   [+1]         result: u8
+ *   [+32]        merkleRoot: [u8; 32]
+ *   [+4 + N*32]  siblings: Vec<[u8; 32]>
  */
 async function validateStatCpi(
   connection: Connection,
   keypair: Keypair,
-  pr"gramId: Pub"icKey,
+  programId: PublicKey,
   proof: MerkleProof,
 ): Promise<string> {
-  const disc = anchorDiscriminator('val"date_stat');
-
-  /" Encode merkle root (32 bytes, already hex)
+  const disc = anchorDiscriminator('validate_stat');
   const merkleRootBytes = Buffer.from(proof.merkleRoot, 'hex');
 
-  // Encode siblings as Vec<[u8;32]>: u32 length + concatenated 3"-byte "ntries
-  const siblingsLen"uf = Buffer.allocUnsafe(4);
-  si"lingsLenBuf.writeUInt32LE(proof.siblings.length, 0);
+  const siblingsLenBuf = Buffer.allocUnsafe(4);
+  siblingsLenBuf.writeUInt32LE(proof.siblings.length, 0);
   const siblingsBytes = Buffer.concat(
-    pro"f.siblings.map((s) => Buffer.from(s, 'hex'))"
+    proof.siblings.map((s) => Buffer.from(s, 'hex')),
   );
 
   const data = Buffer.concat([
     disc,
-    enc"deString(proof."atchId),          // matchId: String
-    Buffer.from([proof.result]),           // result: u8
-    merkleRootBytes,                       // merkle_root: [u8; 32]
-    siblingsLenBuf,                        // siblings length prefix
-    siblingsBytes,                         // siblings data
+    encodeString(proof.matchId),
+    Buffer.from([proof.result]),
+    merkleRootBytes,
+    siblingsLenBuf,
+    siblingsBytes,
   ]);
 
-  // Derive the oracle PDA the instruction expects as a readable account
+  // Oracle PDA — stores the published Merkle root (seeds: ["oracle"])
   const [oraclePda] = PublicKey.findProgramAddressSync(
     [Buffer.from('oracle')],
     programId,
@@ -231,7 +192,7 @@ async function validateStatCpi(
   const ix = new TransactionInstruction({
     programId,
     keys: [
-      { pubkey: keypair.publicKey, isSigner: true, isWritable: false }, // keeper (authority)
+      { pubkey: keypair.publicKey, isSigner: true, isWritable: false }, // keeper authority
       { pubkey: oraclePda, isSigner: false, isWritable: false },        // oracle PDA (read)
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
     ],
@@ -239,26 +200,21 @@ async function validateStatCpi(
   });
 
   const tx = new Transaction().add(ix);
-  const sig = await sendAndConfirmTransaction(connection, tx, [keypair], {
+  return sendAndConfirmTransaction(connection, tx, [keypair], {
     commitment: 'confirmed',
   });
-  return sig;
 }
 
 /**
- * Builds and sends the resolve_match CPI instruction.
+ * CPI: resolve_match
  *
- * IMPORTANT: This instruction distributes native SOL (lamports) from the escrow PDA
- * to winning participants via SystemProgram.transfer.  The TxLINE credit token is
- * NOT involved here — it is only used for oracle data-auth (subscribe instruction).
- *
- * The on-chain program enforces that validate_stat was called in the same slot
- * (via a slot-keyed ValidateState account), making resolution deterministic and
- * manipulation-resistant.
+ * Distributes native SOL (lamports) from the escrow PDA to winning participants.
+ * The TxLINE credit token is NOT involved here — it is only used for oracle auth.
+ * The on-chain program enforces that validate_stat ran in the same slot before paying out.
  *
  * Instruction data layout (Borsh):
- *   [0..8]  discriminator (sha256("global:resolve_match")[..8])
- *   [8..]   matchId: String (u32 len + bytes)
+ *   [0..8]  discriminator
+ *   [8..]   matchId: String
  *   [+1]    result: u8
  */
 async function resolveMatchCpi(
@@ -271,7 +227,7 @@ async function resolveMatchCpi(
   const disc = anchorDiscriminator('resolve_match');
   const data = Buffer.concat([disc, encodeString(matchId), Buffer.from([result])]);
 
-  // Derive the escrow PDA — holds native SOL, never the credit token
+  // Escrow PDA — holds native SOL, never the credit token (seeds: ["escrow", matchId])
   const [escrowPda] = PublicKey.findProgramAddressSync(
     [Buffer.from('escrow'), Buffer.from(matchId)],
     programId,
@@ -288,22 +244,21 @@ async function resolveMatchCpi(
   });
 
   const tx = new Transaction().add(ix);
-  const sig = await sendAndConfirmTransaction(connection, tx, [keypair], {
+  return sendAndConfirmTransaction(connection, tx, [keypair], {
     commitment: 'confirmed',
   });
-  return sig;
 }
 
-// ── Core settlement function ──────────────────────────────────────────────────
+// ── Core settlement pipeline ──────────────────────────────────────────────────
 
 /**
- * Full trustless settlement pipeline for a single finished match.
+ * Full trustless settlement for one finished match.
  *
  * Steps:
  *   1. Fetch Merkle proof from TxLINE oracle API
- *   2. Verify the proof locally (saves gas on a doomed CPI)
- *   3. CPI: validate_stat — on-chain Merkle proof verification
- *   4. CPI: resolve_match — distribute native SOL to winners
+ *   2. Verify proof locally  (saves gas on a doomed CPI)
+ *   3. CPI: validate_stat    (on-chain trustless verification)
+ *   4. CPI: resolve_match    (native SOL payout)
  */
 async function settleMatch(
   connection: Connection,
@@ -314,109 +269,91 @@ async function settleMatch(
   const { id: matchId, result } = match;
   if (result === undefined) return;
 
-  console.log(`\n⚡  Starting trustless settlement for match=${matchId}`);
+  console.log(`\n⚡  Settling match=${matchId} result=${result}`);
 
-  // ── Step 1: Fetch Merkle proof from TxLINE oracle ─────────────────────────
-  console.log(`   [1/4] Fetching Merkle proof from ${API_URL}/matches/${matchId}/proof`);
+  // Step 1 — Fetch Merkle proof
+  console.log(`   [1/4] GET /matches/${matchId}/proof`);
   let proof: MerkleProof;
   try {
     const res = await axios.get<MerkleProof>(
       `${API_URL}/matches/${matchId}/proof`,
       {
-        headers: {
-          Authorization: `Bearer ${JWT}`,
-          'X-Api-Token': API_TOKEN,
-        },
+        headers: { Authorization: `Bearer ${JWT}`, 'X-Api-Token': API_TOKEN },
         timeout: 10_000,
       },
     );
     proof = res.data;
-    console.log(`   ✓  Proof received — root: ${proof.merkleRoot.slice(0, 16)}…`);
+    console.log(`   ✓    root: ${proof.merkleRoot.slice(0, 16)}…`);
   } catch (err: unknown) {
-    console.error(
-      `   ❌  Failed to fetch Merkle proof:`,
-      (err as Error).message,
-    );
+    console.error(`   ❌  Proof fetch failed:`, (err as Error).message);
     return;
   }
 
-  // ── Step 2: Local Merkle root verification (pre-flight) ───────────────────
+  // Step 2 — Local verification (pre-flight)
   console.log(`   [2/4] Verifying Merkle root locally…`);
   if (!verifyMerkleProofLocally(proof)) {
-    console.error(`   ❌  Local verification failed — aborting settlement.`);
+    console.error(`   ❌  Local verification failed — aborting.`);
     return;
   }
-  console.log(`   ✓  Merkle root verified locally`);
+  console.log(`   ✓    Root verified`);
 
-  // ── Step 3: CPI — validate_stat (on-chain trustless verification) ─────────
-  console.log(`   [3/4] CPI: validate_stat — submitting proof on-chain…`);
+  // Step 3 — validate_stat CPI
+  console.log(`   [3/4] CPI: validate_stat`);
   try {
-    const validateSig = await validateStatCpi(
-      connection, keypair, programId, proof,
-    );
-    console.log(`   ✓  validate_stat confirmed: ${validateSig}`);
-    console.log(`      https://explorer.solana.com/tx/${validateSig}?cluster=devnet`);
+    const sig = await validateStatCpi(connection, keypair, programId, proof);
+    console.log(`   ✓    ${sig}`);
+    console.log(`         https://explorer.solana.com/tx/${sig}?cluster=devnet`);
   } catch (err: unknown) {
-    console.error(
-      `   ❌  validate_stat CPI failed:`,
-      (err as Error).message,
-    );
+    console.error(`   ❌  validate_stat failed:`, (err as Error).message);
     return;
   }
 
-  // ── Step 4: CPI — resolve_match (native SOL payout) ───────────────────────
-  console.log(`   [4/4] CPI: resolve_match — distributing native SOL to winners…`);
+  // Step 4 — resolve_match CPI (native SOL payout)
+  console.log(`   [4/4] CPI: resolve_match — distributing SOL…`);
   try {
-    const resolveSig = await resolveMatchCpi(
-      connection, keypair, programId, matchId, result,
-    );
-    console.log(`   ✓  resolve_match confirmed: ${resolveSig}`);
-    console.log(`      https://explorer.solana.com/tx/${resolveSig}?cluster=devnet`);
-    console.log(`\n✅  Match ${matchId} settled (result=${result}). SOL distributed.`);
+    const sig = await resolveMatchCpi(connection, keypair, programId, matchId, result);
+    console.log(`   ✓    ${sig}`);
+    console.log(`         https://explorer.solana.com/tx/${sig}?cluster=devnet`);
+    console.log(`\n✅  match=${matchId} settled. SOL distributed to winners.`);
   } catch (err: unknown) {
-    console.error(
-      `   ❌  resolve_match CPI failed:`,
-      (err as Error).message,
-    );
+    console.error(`   ❌  resolve_match failed:`, (err as Error).message);
   }
 }
 
-// ── Main ─────────────────────────────────────────────────────────────────────
+// ── Main ──────────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
-  // ── Validate config ──────────────────────────────────────
   if (BOT_PRIVATE_KEY.length === 0) {
     console.error(
       '❌  BOT_PRIVATE_KEY is empty.\n' +
-        '    Edit scripts/src/keeper-bot.ts and add your 64-byte key array.',
+      '    Edit scripts/src/keeper-bot.ts and add your 64-byte key array.',
     );
     process.exit(1);
   }
 
   if (!JWT || !API_TOKEN) {
     console.error(
-      '❌  JWT and API_TOKEN are missing from .env.local.\n' +
-        '    Run `pnpm --filter @workspace/scripts run activate-txline` first.',
+      '❌  JWT and API_TOKEN missing from .env.local.\n' +
+      '    Run `pnpm --filter @workspace/scripts run activate-txline` first.',
     );
     process.exit(1);
   }
 
   const keypair = Keypair.fromSecretKey(Uint8Array.from(BOT_PRIVATE_KEY));
-  console.log(`🤖  Keeper Bot Wallet: ${keypair.publicKey.toBase58()}`);
+  const connection = new Connection(RPC_URL, 'confirmed');
+  const programId = new PublicKey(PROGRAM_ID_STR);
+
+  console.log(`🤖  Keeper Bot`);
+  console.log(`    Wallet:  ${keypair.publicKey.toBase58()}`);
   console.log(`    Program: ${PROGRAM_ID_STR}`);
   console.log(`    RPC:     ${RPC_URL}`);
   console.log(`    API:     ${API_URL}`);
 
-  const connection = new Connection(RPC_URL, 'confirmed');
-  const programId = new PublicKey(PROGRAM_ID_STR);
-
-  // Deduplicate: track matches already being settled to avoid double-resolution
+  // Deduplicate — prevent double-resolving the same match
   const settling = new Set<string>();
 
-  // ── Connect to SSE stream ────────────────────────────────
-  const sseParams = new URLSearchParams({ jwt: JWT, token: API_TOKEN });
-  const sseUrl = `${API_URL}/matches/stream?${sseParams.toString()}`;
-
+  // SSE stream connection
+  const sseUrl = `${API_URL}/matches/stream?jwt=${JWT}&token=${API_TOKEN}`;
   console.log(`\n📡  Connecting to SSE stream…`);
 
   const es = new EventSource(sseUrl, {
@@ -427,43 +364,25 @@ async function main(): Promise<void> {
   });
 
   es.onopen = () => {
-    console.log('✅  SSE connection established. Listening for match events…\n');
+    console.log('✅  SSE connected. Listening for match_finished events…\n');
   };
 
-  /**
-   * Generic message handler — some TxLINE server versions emit all events as
-   * plain "message" events rather than typed events.
-   */
+  // Generic message handler (some server versions emit all events as plain "message")
   es.onmessage = async (event: MessageEvent<string>) => {
     let match: MatchEvent;
     try {
       match = JSON.parse(event.data) as MatchEvent;
     } catch {
-      console.warn('⚠️   Received non-JSON event:', event.data);
       return;
     }
 
-    console.log(
-      `📨  Event: match=${match.id} status=${match.status}` +
-        (match.homeScore !== undefined
-          ? ` score=${match.homeScore}-${match.awayScore}`
-          : ''),
-    );
-
-    if (
-      match.status === 'finished' &&
-      match.result !== undefined &&
-      !settling.has(match.id)
-    ) {
+    if (match.status === 'finished' && match.result !== undefined && !settling.has(match.id)) {
       settling.add(match.id);
       await settleMatch(connection, keypair, programId, match);
     }
   };
 
-  /**
-   * Typed match_finished events (preferred path — more specific than generic message).
-   * Runs the full validate_stat → resolve_match pipeline.
-   */
+  // Typed match_finished event (preferred — more specific than generic message)
   es.addEventListener('match_finished', async (event: MessageEvent<string>) => {
     let match: MatchEvent;
     try {
@@ -472,49 +391,45 @@ async function main(): Promise<void> {
       return;
     }
 
-    console.log(`🏁  match_finished event: match=${match.id}`);
     if (match.result !== undefined && !settling.has(match.id)) {
       settling.add(match.id);
       await settleMatch(connection, keypair, programId, match);
     }
   });
 
-  es.onerror = (err: unknown) => {
-    console.error('❌  SSE error (will auto-reconnect):', err);
+  es.onerror = () => {
+    console.error('❌  SSE error (will auto-reconnect)');
   };
 
-  // ── Periodic heartbeat ───────────────────────────────────
+  // Periodic heartbeat
   const heartbeatInterval = setInterval(async () => {
     try {
       await axios.post(
         `${API_URL}/keeper/heartbeat`,
         { wallet: keypair.publicKey.toBase58() },
         {
-          headers: {
-            Authorization: `Bearer ${JWT}`,
-            'X-Api-Token': API_TOKEN,
-          },
+          headers: { Authorization: `Bearer ${JWT}`, 'X-Api-Token': API_TOKEN },
           timeout: 5000,
         },
       );
-      console.log('💓  Heartbeat sent');
+      console.log('💓  Heartbeat');
     } catch {
-      // Non-fatal — server may not implement this endpoint
+      // Non-fatal
     }
   }, 30_000);
 
-  // ── Graceful shutdown ────────────────────────────────────
+  // Graceful shutdown
   process.on('SIGINT', () => {
-    console.log('\n🛑  Shutting down keeper bot…');
+    console.log('\n🛑  Shutting down…');
     clearInterval(heartbeatInterval);
     es.close();
     process.exit(0);
   });
 
-  console.log('🚀  Keeper bot running. Press Ctrl+C to stop.');
+  console.log('🚀  Keeper bot running. Ctrl+C to stop.');
 }
 
 main().catch((err: unknown) => {
-  console.error('❌  Fatal error:', (err as Error).message);
+  console.error('❌  Fatal:', (err as Error).message);
   process.exit(1);
 });
