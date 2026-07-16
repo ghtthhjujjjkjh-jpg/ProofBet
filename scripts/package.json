@@ -5,9 +5,19 @@
   "type": "module",
   "scripts": {
     "hello": "tsx ./src/hello.ts",
+    "activate-txline": "tsx ./src/activate-txline.ts",
+    "keeper-bot": "tsx ./src/keeper-bot.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
+  "dependencies": {
+    "@solana/web3.js": "^1.98.2",
+    "axios": "^1.7.9",
+    "dotenv": "^16.4.7",
+    "eventsource": "^2.0.2",
+    "tweetnacl": "^1.0.3"
+  },
   "devDependencies": {
+    "@types/eventsource": "^1.1.15",
     "@types/node": "catalog:",
     "tsx": "catalog:"
   }

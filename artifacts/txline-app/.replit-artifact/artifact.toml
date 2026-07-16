@@ -1,0 +1,27 @@
+kind = "web"
+previewPath = "/"
+title = "TxLINE App"
+version = "1.0.0"
+id = "artifacts/txline-app"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 18471
+
+[services.development]
+run = "pnpm --filter @workspace/txline-app run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/txline-app", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/txline-app/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "18471"
+BASE_PATH = "/"
