@@ -1,223 +1,197 @@
-# ProofBet — 5-Minute Demo Video Script
-### TxODDS World Cup Track · Superteam Earn · Prize Pool: 18,000 USDT
+# ProofBet — Demo Video Script
+### TxODDS World Cup Track · Superteam Earn · 18,000 USDT prize pool
 
-> **Use this file as your teleprompter while recording.**
-> Each section maps directly to a judging criterion.
-> Total runtime target: **4 min 45 sec**.
-
----
-
-## ⚡ Why We Win
-
-The judges explicitly stated:
-> *"Developers can use TxLINE's publicly verifiable cryptographic Merkle proofs... your effort will be **highly valued by the judges**."*
-
-We are the **only track entry** that implements the full Experimental Verification Layer:
-`validate_stat` CPI → on-chain Merkle proof verification → trustless SOL payout.
-This alone separates us from every dashboard-only submission.
+> **This is your teleprompter.** Read it once before recording, then use it as a reference.
+> Target runtime: **4 min 30 sec – 4 min 50 sec**.
+> Record screen + face (face-cam optional). Use a quiet room.
 
 ---
 
-## 🎬 Video Script — Minute by Minute
+## Before You Hit Record
+
+1. Open the app in the browser — it should show the dashboard with **Demo Mode ON** (purple toggle in the top-right corner).
+2. Open `scripts/src/keeper-bot.ts` in your editor, minimized, ready to switch to.
+3. Open `SUBMISSION_README.md` in your editor, minimized, ready to switch to.
+4. Do a practice run at 1.5× the script pace — the demo auto-advances, so you need to keep up.
 
 ---
 
-### ⏱ 0:00 – 0:30 | THE PROBLEM (Hook)
+## THE SCRIPT
 
-**Show:** Nothing yet — just talk to camera or show a simple title card.
+---
+
+### ⏱ 0:00 – 0:25 | HOOK — THE PROBLEM
+
+**Show:** The app, just loaded. You see the full dashboard in Demo Mode.
 
 **Say:**
-> "Sports prediction markets have a dirty secret: you have to trust someone.
-> Trust the oracle. Trust the server. Trust the platform.
-> ProofBet eliminates that trust entirely — using Solana, TxLINE cryptographic
-> Merkle proofs, and on-chain CPI verification.
-> Let me show you how."
-
-**Why this matters for judges:**
-Directly frames the *Use Case* criterion — "a compelling scenario for soccer fans or analytical users."
+> "Sports prediction platforms have a trust problem. Someone — a server, a company, an oracle — decides who won and controls your money.
+> ProofBet removes that person entirely.
+> No trusted party. No custodian. Just math — on Solana."
 
 ---
 
-### ⏱ 0:30 – 1:15 | THE ARCHITECTURE (30 sec)
+### ⏱ 0:25 – 1:00 | THE SOLUTION — ARCHITECTURE OVERVIEW
 
-**Show:** Open `SUBMISSION_README.md` in your editor. Scroll slowly to the architecture diagram.
-
-```
-Browser → TxLINE Oracle API → Keeper Bot → Solana Program
-```
+**Show:** Switch to `SUBMISSION_README.md`. Scroll slowly to the architecture diagram (the ASCII block under "Technical Architecture").
 
 **Say:**
-> "TxLINE is our primary data source — the only data source.
-> It streams live World Cup scores over SSE.
-> When a match finishes, our keeper bot fetches a cryptographic Merkle proof
-> from the TxLINE oracle, verifies it on-chain, and only then releases SOL to winners.
-> No human in the loop. Fully deterministic."
-
-**Why this matters for judges:**
-Directly hits *Core Functionality* — "smoothly ingest and operate using live or simulated TxLINE data feeds."
-
----
-
-### ⏱ 1:15 – 2:30 | LIVE DEMO — THE DASHBOARD (75 sec)
-
-**Show:** Open the running app. It should be in Demo Mode (purple toggle ON).
-
-**Say:**
-> "This is the ProofBet dashboard, live on Solana Devnet.
-> I'm in Demo Mode — this simulates the exact same lifecycle as a real World Cup match."
-
-**Do:**
-1. Point at the stat row — Total / Live Now / Upcoming / Finished
-2. Point at a LIVE match card — highlight the green glow and pulsing dot
-   > "Live matches pulse green — data coming from TxLINE's SSE stream in real time."
-3. Scroll down to Finished matches — point at `⛓ Resolved` tags
-   > "Resolved matches are settled on-chain. The SOL is already distributed."
-4. **Wait** — within 4 seconds a match will finish and the badge will appear
-
-**Say when badge appears:**
-> "Watch this — a match just finished. This is the Validation Status badge.
-> This is the entire trustless settlement pipeline, animated in real time."
-
-**Why this matters for judges:**
-Hits *User Experience* — "intuitive platform, compelling scenario."
-Also hits *Core Functionality* — shows TxLINE data in action.
-
----
-
-### ⏱ 2:30 – 3:15 | THE WOW MOMENT — MERKLE PROOF BADGE (45 sec)
-
-**Show:** Stay on the dashboard. Let the badge animate through all 4 stages.
-
-**Point at each stage and say:**
-
-> **Stage 1 — "Fetching Merkle proof"**
-> "The keeper bot calls `GET /matches/{id}/proof` on the TxLINE oracle API.
-> This returns a cryptographic Merkle inclusion proof — a chain of SHA-256 hashes."
-
-> **Stage 2 — "Verifying root hash"**
-> "Before spending compute on a blockchain transaction, we recompute the Merkle root
-> locally. If it doesn't match the oracle's root — we abort. Zero wasted gas."
-
-> **Stage 3 — "CPI: validate_stat"**
-> "Now we submit the proof ON-CHAIN. The TxLINE program independently recomputes
-> the Merkle root and panics if it doesn't match. This is trustless — not even
-> a malicious keeper can fake a result."
-
-> **Stage 4 — "✓ Trustless settlement verified"**
-> "Only now does `resolve_match` execute — distributing native SOL to winners.
-> The credit token never touches the escrow. It's data-auth only."
-
-**Why this matters for judges:**
-This IS the Experimental Verification Layer. Judges said it is *"highly valued."*
-Hits all three criteria simultaneously.
-
----
-
-### ⏱ 3:15 – 4:00 | CODE QUALITY WALKTHROUGH (45 sec)
-
-**Show:** Open `scripts/src/keeper-bot.ts`. Scroll to `settleMatch()` function (~line 230).
-
-**Say:**
-> "This is the settlement engine. Four steps, fully commented, deterministic."
+> "Here's how it works. TxLINE is our only data source — it streams live World Cup scores over a real-time feed and signs every result with a cryptographic Merkle proof.
+> Our keeper bot listens to that stream. The moment a match finishes, it fetches the proof and calls two instructions on our Solana program:
+> First — `validate_stat` — which recomputes the Merkle tree on-chain and panics if even one bit is wrong.
+> Then — `resolve_match` — which releases escrowed SOL to winners.
+> The contract enforces that `validate_stat` happened first. A compromised keeper cannot fake a result. The program verifies the math."
 
 **Point at:**
-```typescript
-// Step 1 — Fetch Merkle proof
-// Step 2 — Local verification (pre-flight)
-// Step 3 — validate_stat CPI
-// Step 4 — resolve_match CPI (native SOL payout)
+```
+TxLINE Oracle API → Keeper Bot → CPI: validate_stat → CPI: resolve_match → Solana Program
 ```
 
-> "Each step either succeeds or aborts cleanly. No silent failures."
+---
 
-**Scroll to `validateStatCpi()` (~line 145). Point at:**
+### ⏱ 1:00 – 2:15 | LIVE DASHBOARD WALKTHROUGH
+
+**Show:** Switch back to the app. The demo has been running for ~35 seconds now.
+
+**Point at the header:**
+> "This is the ProofBet dashboard, live on Solana Devnet. Demo Mode is on — you can see the purple toggle here in the top right. This simulates the full match lifecycle automatically, every 4 seconds."
+
+**Point at the purple banner:**
+> "The banner explains the pipeline. Watch the 'Validation Status' badge — that's what we're waiting for."
+
+**Point at the four stat cards:**
+> "Six matches total. Two are live right now — highlighted in green."
+
+**Point at the LIVE NOW section:**
+> "Manchester City versus Liverpool — currently 2-2 after a late equalizer. Juventus versus AC Milan — still 0-0. Both cards glow green when a match is in play."
+
+**Point at UPCOMING:**
+> "Real Madrid versus Barcelona just kicked off [or: is about to kick off]. Arsenal versus Chelsea starts later."
+
+**Point at FINISHED:**
+> "Down here, two matches are already settled. Bayern Munich beat PSG 3-2 — notice the 'Home Win' pill and the chain icon: '⛓ Resolved' — that match is confirmed on-chain, SOL already distributed."
+
+---
+
+### ⏱ 2:15 – 3:30 | THE WOW MOMENT — MERKLE PROOF BADGE LIVE
+
+> **Wait for Man City vs Liverpool to show 'Finished'.** This happens about 24 seconds after page load and repeats on loop. If you miss it, let the simulation loop back — it takes about 40 seconds per cycle.
+
+**When the Validation Status badge appears on the Man City card:**
+
+**Say:**
+> "There it is. Man City versus Liverpool just finished. Watch the 'Validation Status' badge."
+
+**Point at each step as it lights up (each stage is ~900ms):**
+
+> **Step 1 — 'Fetching Merkle proof'** — purple pulse dot, progress bar segment 1 active.
+> "The keeper bot calls `GET /matches/{id}/proof` on the TxLINE oracle API. This returns a Merkle inclusion proof — a chain of SHA-256 hashes anchoring the result to the oracle's published root."
+
+> **Step 2 — 'Verifying root hash'**
+> "Before touching the blockchain, we recompute the Merkle root locally. If the math doesn't check out — we abort. Zero wasted compute."
+
+> **Step 3 — 'CPI: validate_stat'**
+> "Now we go on-chain. The TxLINE program receives the full proof and recomputes the root itself. If it panics — no payout. This is the trustless core — not even the keeper can lie here."
+
+> **Step 4 — '✓ Trustless settlement verified'** — badge turns green.
+> "Done. The Merkle proof is verified on-chain. `resolve_match` now distributes native SOL to the winners."
+
+**After badge clears and '⛓ Resolved' appears:**
+> "Resolved. On-chain. No human approved that. The Merkle math did."
+
+---
+
+### ⏱ 3:30 – 4:10 | CODE QUALITY — THE KEEPER BOT
+
+**Show:** Switch to `scripts/src/keeper-bot.ts`. Scroll to the `settleMatch()` function (around line 265).
+
+**Say:**
+> "Let me show you the code that drives that animation."
+
+**Scroll slowly so the four comments are visible:**
+
 ```typescript
-const disc = anchorDiscriminator('validate_stat');
-// [0..8]   discriminator
-// [8..]    matchId: String
-// [+1]     result: u8
-// [+32]    merkleRoot: [u8; 32]
-// [+4+N*32] siblings: Vec<[u8; 32]>
+// Step 1 — Fetch Merkle proof     → GET /matches/{id}/proof
+// Step 2 — Local verification     → verifyMerkleProofLocally()
+// Step 3 — validate_stat CPI      → on-chain proof check
+// Step 4 — resolve_match CPI      → native SOL payout
 ```
 
-> "Anchor-compatible without the Anchor SDK — discriminators computed at runtime
-> from SHA-256. No IDL dependency, no version lock."
+> "Four steps. Each one either succeeds or aborts cleanly. The deduplication set here —" *point at `const settling = new Set<string>()`* "— prevents double-resolving the same match even if two SSE events fire."
 
-**Why this matters for judges:**
-Directly hits *Code Quality & Logic* — "clean, well-documented, and deterministic."
+**Scroll up to `anchorDiscriminator()` (line ~94):**
+
+> "One more thing judges should notice. We don't use the Anchor SDK at all. Discriminators are computed at runtime from SHA-256, and instruction data is Borsh-encoded manually. Zero IDL dependency — this works against any Anchor program version, forever."
 
 ---
 
-### ⏱ 4:00 – 4:30 | TXLINE INTEGRATION PROOF (30 sec)
+### ⏱ 4:10 – 4:40 | TXLINE INTEGRATION PROOF
 
-**Show:** Open `artifacts/txline-app/src/hooks/useTxLine.ts`. Scroll to the top.
+**Show:** Switch to `SUBMISSION_README.md`. Scroll to "TxLINE API Endpoints Used" table.
 
 **Say:**
-> "TxLINE powers every piece of data in this app."
+> "TxLINE is in every layer of this project."
 
-**Point at the endpoints in the file and say:**
-> "SSE stream for live scores. REST for match history.
-> Auth via wallet signature — no API key stored in the repo."
-
-**Then open `SUBMISSION_README.md` and scroll to the endpoint table.**
-
-> "Seven TxLINE endpoints integrated total — including the Merkle proof endpoint
-> that makes the trustless settlement possible."
-
-**Why this matters for judges:**
-Satisfies the *Submission Requirement* for "Brief Technical Documentation"
-and the *Core Functionality* criterion.
+**Read the table slowly:**
+> "Authentication via wallet signature. Match data via REST. Live scores via SSE stream. And the critical one — `GET /matches/{id}/proof` — the cryptographic Merkle proof that makes the trustless settlement possible.
+> Seven endpoints total. The SSE stream handles both generic `message` events and typed `match_finished` events, so the keeper works regardless of how the server formats the payload."
 
 ---
 
-### ⏱ 4:30 – 4:45 | CLOSE (15 sec)
+### ⏱ 4:40 – 4:50 | CLOSE
 
-**Show:** Back to the dashboard. Toggle Demo Mode OFF briefly to show the live connection indicator.
+**Show:** Switch back to the app. The simulation is still running — another match may be settling right now.
 
 **Say:**
-> "ProofBet is live on Solana Devnet.
-> Public repo on GitHub: github.com/ghtthhjujjjkjh-jpg/ProofBet
-> The Merkle proof, the CPI, the keeper bot — all production code, all working.
-> This is what trustless sports settlement looks like."
+> "ProofBet is live on Solana Devnet. Public repo on GitHub — link is in the submission.
+> Trustless settlement, real TxLINE data, on-chain Merkle proof verification.
+> This is what prediction markets should look like."
 
 ---
 
-## ✅ Judging Criteria Checklist
+## ✅ Judging Criteria — How We Win Each One
 
-Before you submit, verify each box:
-
-| Criterion | How We Satisfy It | Where In Video |
+| Criterion | Exactly where we hit it | Video timestamp |
 |---|---|---|
-| **Core Functionality** — uses live TxLINE feeds | SSE stream + REST + `/matches/{id}/proof` | 0:30, 1:15, 4:00 |
-| **User Experience** — intuitive, compelling | Demo Mode, match cards, Merkle badge animation | 1:15–2:30 |
-| **Code Quality** — clean, documented, deterministic | 4-step pipeline, Borsh layout comments, abort-on-fail | 3:15–4:00 |
-| **Experimental Verification Layer** ⭐ BONUS | `validate_stat` CPI with full Merkle proof | 2:30–3:15 |
-| **No P2P Credit Token transfers** | Escrow uses native SOL only, credit token is data-auth | 2:30 (mention) |
-| **Demo video ≤ 5 min** | Script total: ~4 min 45 sec | All |
-| **Public repo** | github.com/ghtthhjujjjkjh-jpg/ProofBet | Closing card |
-| **Working build on Devnet** | App live, keeper bot ready | 4:30 |
+| **Core Functionality** — uses live/simulated TxLINE feeds | SSE stream, REST, `/matches/{id}/proof`, all live in `useTxLine.ts` and `keeper-bot.ts` | 0:25, 4:10 |
+| **User Experience** — intuitive, compelling for soccer fans | Match cards, score updates, LIVE glow, result pills, ⛓ Resolved chain icon | 1:00–2:15 |
+| **Code Quality** — clean, documented, deterministic | 4-step abort-on-fail pipeline, Borsh layout, SHA-256 discriminator, deduplication Set | 3:30–4:10 |
+| **Experimental Verification Layer ⭐** — "highly valued by judges" | `validate_stat` CPI with Merkle proof, mirrored on-chain | 2:15–3:30 |
+| No P2P credit token transfers | Escrow uses native SOL; credit token is data-auth only — stated in code headers | 0:25 |
+| Working build on Devnet | App is live, keeper bot runnable | 4:40 |
 
 ---
 
-## 🎥 Recording Tips
+## 🕐 Exact UI Timeline — What Happens When
 
-- **Record screen + voice** using OBS, Loom, or any screen recorder
-- Run the app in Demo Mode — matches auto-advance every 4 seconds, you don't need a live API
-- Keep the Merkle proof badge moment (**2:30–3:15**) in one uncut take — it's your strongest moment
-- Upload to YouTube as **Unlisted**, paste the link in the Superteam Earn submission form
-- Submission deadline: **July 19, 2026 at 23:59 UTC** — you have ~3 days
+Use this to rehearse your timing:
 
----
-
-## 📁 Files to Show On Camera (in order)
-
-| Timestamp | File to open |
+| Elapsed | What you see in the app |
 |---|---|
-| 0:30 | `SUBMISSION_README.md` — architecture diagram |
-| 1:15 | Running app at `/` — Demo Mode toggle ON |
-| 2:30 | Stay on app — let badge animate |
-| 3:15 | `scripts/src/keeper-bot.ts` → `settleMatch()` |
-| 3:35 | `scripts/src/keeper-bot.ts` → `validateStatCpi()` |
-| 4:00 | `artifacts/txline-app/src/hooks/useTxLine.ts` |
-| 4:10 | `SUBMISSION_README.md` → endpoint table |
-| 4:30 | Running app — toggle Demo Mode OFF |
+| 0 s | Manchester City 2-1 Liverpool (LIVE), Juventus 0-0 AC Milan (LIVE), Real Madrid vs Barcelona (UPCOMING), Arsenal vs Chelsea (UPCOMING), Bayern Munich 3-2 PSG (⛓ Resolved), Ajax 1-1 PSV (⛓ Resolved) |
+| 4 s | Real Madrid vs Barcelona kicks off → LIVE 0-0 |
+| 8 s | Real Madrid 1-0 Barcelona |
+| 12 s | Man City 2-2 Liverpool |
+| 16 s | Real Madrid 1-1 Barcelona |
+| 20 s | Juventus 1-0 AC Milan |
+| 24 s | ⚡ **Man City FINISHED 2-2 (Draw)** → Validation Status badge appears immediately |
+| 24–27 s | Badge animates: Fetching → Verifying → CPI → ✓ Verified |
+| 28 s | Man City → ⛓ Resolved. Badge clears. |
+| 32 s | ⚡ **Real Madrid FINISHED 2-1 (Home Win)** → second badge cycle |
+| 36–39 s | Badge animates for Real Madrid |
+| 40 s | Real Madrid → ⛓ Resolved |
+| 44 s | Arsenal vs Chelsea kicks off |
+| Loop | Simulation repeats from the top |
+
+---
+
+## 📂 Files to Show On Camera (in order)
+
+| Timestamp | File | What to show |
+|---|---|---|
+| 0:25–1:00 | `SUBMISSION_README.md` | Architecture ASCII diagram |
+| 1:00–2:15 | Running app | Header → banner → stats → Live Now → Upcoming → Finished |
+| 2:15–3:30 | Running app | Validation Status badge animating on Man City card |
+| 3:30–4:10 | `scripts/src/keeper-bot.ts` | `settleMatch()` steps + `anchorDiscriminator()` |
+| 4:10–4:40 | `SUBMISSION_README.md` | TxLINE endpoints table |
+| 4:40–4:50 | Running app | Active simulation — close shot |
